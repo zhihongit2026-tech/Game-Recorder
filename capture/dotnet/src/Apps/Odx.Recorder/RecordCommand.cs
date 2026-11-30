@@ -126,7 +126,10 @@ public static class RecordCommand
             winRtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, item.Size);
         var session = framePool.CreateCaptureSession(item);
         session.IsCursorCaptureEnabled = opts.Cursor;
-        try { session.IsBorderRequired = false; } catch (Exception) { /* not available before Windows 11 */ }
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+        {
+            try { session.IsBorderRequired = false; } catch (Exception) { /* optional on supported Windows versions */ }
+        }
 
         FfmpegEncoder? encoder = null;
         // Flushed per row (30 small writes a second): a recorder killed mid-way leaves every frame's row, not a 4 KB buffer short.
