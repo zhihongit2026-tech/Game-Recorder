@@ -121,6 +121,11 @@ public sealed partial class MatchCoordinator(OrchestratorOptions options, int ti
             case CloseRoom when room is not null && room.IsHost(link):
                 Close(room, effects);
                 break;
+            case ToggleRound { SessionId: { } autoId } when room is not null && room.IsHost(link) &&
+                autoId.StartsWith(ToggleRound.AutoStopPrefix, StringComparison.Ordinal):
+                if (room.Current is { } autoRound && autoId == ToggleRound.AutoStopPrefix + autoRound.Record.SessionId)
+                    EndPartyAtLimit(autoRound, effects);
+                break;
             case ToggleRound when room is not null && room.IsHost(link) && room.Current is null && Saving(room) is { Count: > 0 } saving:
                 effects.Sends.Add((link, new RoomError($"still saving the last round: {string.Join(", ", saving.Select(a => a.Hello.Name))}")));
                 break;
@@ -274,6 +279,7 @@ public sealed partial class MatchCoordinator(OrchestratorOptions options, int ti
         }
         if (effects.Countdown is { } counting)
             _ = Task.Delay(counting.Record.CountdownMs).ContinueWith(_ => CountdownEndedAsync(counting), TaskScheduler.Default).Unwrap();
+        if (effects.PartyStarted is { } party) _ = SchedulePartyLimitAsync(party);
     }
 
     private async Task SendAsync(AgentLink link, AgentMessage message)
