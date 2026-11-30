@@ -143,7 +143,7 @@ public sealed partial class MatchCoordinator
     // Reference identity prevents an old timer from stopping a later take with the same task id.
     private async Task SchedulePartyLimitAsync(OpenRound round)
     {
-        double deadline = round.Record.StartUtcMs + ToggleRound.PartyDurationMs;
+        double deadline = round.Record.StartUtcMs + ToggleRound.RecordingDurationMs(round.Record.CountdownMs);
         double remaining;
         while ((remaining = deadline - NtpResponder.NowUnixMs()) > 0)
             await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, remaining)));
@@ -156,7 +156,7 @@ public sealed partial class MatchCoordinator
     /// <summary>Called with the lock held; also handles a compatible client's stop-only request.</summary>
     private void EndPartyAtLimit(OpenRound round, Effects effects)
     {
-        double deadline = round.Record.StartUtcMs + ToggleRound.PartyDurationMs;
+        double deadline = round.Record.StartUtcMs + ToggleRound.RecordingDurationMs(round.Record.CountdownMs);
         if (_disposed || round.Room.Current != round || round.Counting || round.Room.HostPlayerId is null ||
             NtpResponder.NowUnixMs() < deadline) return;
         Apply(round.Room, new JsonObject

@@ -126,6 +126,8 @@ public sealed class AgentClient(AgentOptions options, Func<CaptureOptions, ICapt
 
     public bool IsHost => Room?.HostPlayerId == options.PlayerId;
 
+    public int CurrentCountdownMs { get; private set; }
+
     /// <summary>The capture in progress (odx-app shows its counters); null between sessions.</summary>
     public ICaptureRun? CurrentRun => _run;
 
@@ -487,6 +489,7 @@ public sealed class AgentClient(AgentOptions options, Func<CaptureOptions, ICapt
                 Log?.Invoke($"armed for {a.SessionId}");
                 break;
             case Start s when _armed?.SessionId == s.SessionId:
+                CurrentCountdownMs = s.CountdownMs;
                 var pending = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 lock (_gate)
                 {
@@ -546,9 +549,9 @@ public sealed class AgentClient(AgentOptions options, Func<CaptureOptions, ICapt
     // The patched orchestrator also enforces the same deadline independently of the host.
     private async Task StopPartyAtLimitAsync(Start start, CancellationTokenSource pending, CancellationToken stop)
     {
-        double delay = ToggleRound.PartyDurationMs + start.CountdownMs;
+        double delay = ToggleRound.PartyDurationMs;
         if (start.StartUtcMs is double utc && Clock?.ReferenceOffsetMs is double offset)
-            delay = Math.Clamp(utc + ToggleRound.PartyDurationMs - NtpResponder.NowUnixMs() - offset, 0, delay);
+            delay = Math.Clamp(utc + ToggleRound.RecordingDurationMs(start.CountdownMs) - NtpResponder.NowUnixMs() - offset, 0, delay);
         try
         {
             await Task.Delay(TimeSpan.FromMilliseconds(delay), pending.Token);

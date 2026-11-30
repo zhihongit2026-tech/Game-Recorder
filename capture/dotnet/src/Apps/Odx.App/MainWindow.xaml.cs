@@ -395,6 +395,8 @@ public partial class MainWindow : Window
 
     private void BeginCountdown()
     {
+        _runElapsedAtAnchor = TimeSpan.Zero;
+        _runClock.Restart();
         _countdownLeft = CountdownSeconds;
         _overlay = new CountdownOverlay();
         _overlay.Show();
@@ -455,8 +457,6 @@ public partial class MainWindow : Window
         run.Started.ContinueWith(_ => Dispatcher.Invoke(() =>
         {
             if (_run != run || _state != RunState.Starting) return;
-            _runElapsedAtAnchor = TimeSpan.Zero;
-            _runClock.Restart();
             SetState(RunState.Recording);
             _clock.Start();
             ShowRecordingStatus();
@@ -523,12 +523,12 @@ public partial class MainWindow : Window
 
     private async Task AutoStopSoloAsync(CaptureRun run)
     {
-        if (await Task.WhenAny(run.Started, run.Completion).ConfigureAwait(false) != run.Started) return;
-        if (await Task.WhenAny(Task.Delay(Odx.Protocol.ToggleRound.PartyDurationMs), run.Completion).ConfigureAwait(false) == run.Completion) return;
+        var remaining = TimeSpan.FromMilliseconds(Math.Max(0, Odx.Protocol.ToggleRound.PartyDurationMs - _runClock.Elapsed.TotalMilliseconds));
+        if (await Task.WhenAny(Task.Delay(remaining), run.Completion).ConfigureAwait(false) == run.Completion) return;
         if (Dispatcher.HasShutdownStarted) return;
         await Dispatcher.InvokeAsync(() =>
         {
-            if (_run == run && _state == RunState.Recording && run.Phase == CapturePhase.Recording)
+            if (_run == run && _state is (RunState.Starting or RunState.Recording) && run.Phase == CapturePhase.Recording)
                 StopRecording();
         });
     }
@@ -542,8 +542,8 @@ public partial class MainWindow : Window
             _clock.Stop();
             return;
         }
-        var elapsed = TimeSpan.FromMilliseconds(Math.Max(
-            (_runElapsedAtAnchor + _runClock.Elapsed).TotalMilliseconds, 0));
+        var elapsed = TimeSpan.FromMilliseconds(Math.Clamp(
+            (_runElapsedAtAnchor + _runClock.Elapsed).TotalMilliseconds, 0, Odx.Protocol.ToggleRound.PartyDurationMs));
         var status = _run.LastStatus;
         string dir = _run.SessionDir;
         SetStatus(t => t.RecordingStatus(elapsed, status, dir));
@@ -830,9 +830,10 @@ public partial class MainWindow : Window
         {
             _run = run;
             _roundResult = null;
-            _runElapsedAtAnchor = options.RoundStartUtcMs is double start
-                ? TimeSpan.FromMilliseconds(NtpResponder.NowUnixMs() + (_agent?.Clock?.ReferenceOffsetMs ?? 0) - start)
-                : TimeSpan.Zero;
+            int countdownMs = _agent?.CurrentCountdownMs ?? 0;
+            _runElapsedAtAnchor = options.RoundStartUtcMs is double start && _agent?.Clock?.ReferenceOffsetMs is double offset
+                ? TimeSpan.FromMilliseconds(NtpResponder.NowUnixMs() + offset - start + countdownMs)
+                : TimeSpan.FromMilliseconds(countdownMs);
             _runClock.Restart();
             _clock.Start();
             ShowRecordingStatus();
