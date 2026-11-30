@@ -14,6 +14,7 @@ public sealed partial class MatchCoordinator
         if (_store is null) return;
         var gone = new List<(string Id, long Absence, bool Server)>();
         var ended = new List<OpenRound>();
+        var parties = new List<OpenRound>();
         lock (_lock)
         {
             _eventId = _store.NextEventId;
@@ -38,7 +39,11 @@ public sealed partial class MatchCoordinator
                 round.Events.AddRange(s.Events);
                 _rounds[s.SessionId] = round;
                 if (round.Ended) ended.Add(round);
-                else room.Current = round;
+                else
+                {
+                    room.Current = round;
+                    if (room.HostPlayerId is not null) parties.Add(round);
+                }
                 foreach (var p in round.Record.Players.Where(p => !p.Done))
                 {
                     if (p.StopReason is null) round.Away.Add(p.PlayerId);
@@ -54,6 +59,7 @@ public sealed partial class MatchCoordinator
                 TaskScheduler.Default).Unwrap();
         foreach (var round in ended)
             _ = Task.Delay(options.DoneTimeout).ContinueWith(_ => FinishAsync(round), TaskScheduler.Default).Unwrap();
+        foreach (var round in parties) _ = SchedulePartyLimitAsync(round);
     }
 
     /// <summary>Called with the lock held, after every change.</summary>

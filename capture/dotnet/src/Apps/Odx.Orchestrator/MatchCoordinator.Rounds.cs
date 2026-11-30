@@ -98,6 +98,7 @@ public sealed partial class MatchCoordinator
         room.BetweenRounds.Clear();
         room.Current = round;
         _rounds[sid] = round;
+        if (room.HostPlayerId is not null) effects.PartyStarted = round;
         if (countdownMs == 0) ClearReady(room);
         foreach (var a in players)
         {
@@ -121,7 +122,7 @@ public sealed partial class MatchCoordinator
         var effects = new Effects();
         lock (_lock)
         {
-            if (round.Room.Current != round || !round.Counting) return;
+            if (_disposed || round.Room.Current != round || !round.Counting) return;
             round.Counting = false;
             ClearReady(round.Room);
             var e = new JsonObject
@@ -137,6 +138,35 @@ public sealed partial class MatchCoordinator
         log.LogInformation("round {Session}: play started", round.Record.SessionId);
         await RunAsync(effects);
     }
+
+    // A hosted Party has a hard deadline on the orchestrator clock, not on the UI timer.
+    // Reference identity prevents an old timer from stopping a later take with the same task id.
+    private async Task SchedulePartyLimitAsync(OpenRound round)
+    {
+        double deadline = round.Record.StartUtcMs + ToggleRound.RecordingDurationMs(round.Record.CountdownMs);
+        double remaining;
+        while ((remaining = deadline - NtpResponder.NowUnixMs()) > 0)
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(1, remaining)));
+        await CountdownEndedAsync(round);
+        var effects = new Effects();
+        lock (_lock) EndPartyAtLimit(round, effects);
+        if (effects.Changed.Count > 0) await RunAsync(effects);
+    }
+
+    /// <summary>Called with the lock held; also handles a compatible client's stop-only request.</summary>
+    private void EndPartyAtLimit(OpenRound round, Effects effects)
+    {
+        double deadline = round.Record.StartUtcMs + ToggleRound.RecordingDurationMs(round.Record.CountdownMs);
+        if (_disposed || round.Room.Current != round || round.Counting || round.Room.HostPlayerId is null ||
+            NtpResponder.NowUnixMs() < deadline) return;
+        Apply(round.Room, new JsonObject
+        {
+            ["type"] = GameEvents.RoundEnd,
+            ["utc_ms"] = deadline,
+            ["reason"] = "time_limit_4m",
+        }, effects);
+    }
+
 
     /// <summary>Ready is for the next round once play starts; until then an unready cancels the countdown.</summary>
     private static void ClearReady(Room room)

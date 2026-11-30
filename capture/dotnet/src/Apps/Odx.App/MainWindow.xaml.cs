@@ -60,7 +60,8 @@ public partial class MainWindow : Window
     private DispatcherTimer? _countdown;
     private CountdownOverlay? _overlay;
     private int _countdownLeft;
-    private DateTime _runStarted;
+    private readonly Stopwatch _runClock = new();
+    private TimeSpan _runElapsedAtAnchor;
     private bool _closeWhenIdle;
     /// <summary>Windows that can be recorded, listed off the UI thread (~200 ms) once the window is up and on Refresh.</summary>
     private List<SourceItem> _windows = [];
@@ -344,7 +345,8 @@ public partial class MainWindow : Window
     {
         _state = state;
         if (status is not null) SetStatus(status);
-        if (state != RunState.Recording) _clock.Stop();
+        if (state != RunState.Recording && !(state == RunState.Agent && _run?.Phase == CapturePhase.Recording))
+            _clock.Stop();
         bool idle = state == RunState.Idle;
         StartStopButton.Content = state switch
         {
@@ -393,6 +395,8 @@ public partial class MainWindow : Window
 
     private void BeginCountdown()
     {
+        _runElapsedAtAnchor = TimeSpan.Zero;
+        _runClock.Restart();
         _countdownLeft = CountdownSeconds;
         _overlay = new CountdownOverlay();
         _overlay.Show();
@@ -453,11 +457,11 @@ public partial class MainWindow : Window
         run.Started.ContinueWith(_ => Dispatcher.Invoke(() =>
         {
             if (_run != run || _state != RunState.Starting) return;
-            _runStarted = DateTime.Now;
             SetState(RunState.Recording);
             _clock.Start();
             ShowRecordingStatus();
         }), TaskContinuationOptions.OnlyOnRanToCompletion);
+        _ = AutoStopSoloAsync(run);
         // Shown only once the capture has ended, so the badge never ends up in the video.
         run.CaptureStopped.ContinueWith(_ => Dispatcher.Invoke(() => ShowProcessingBadge(run)), TaskContinuationOptions.OnlyOnRanToCompletion);
         run.PhaseChanged += () => Dispatcher.BeginInvoke(() => ShowPhaseStatus(run));
@@ -517,10 +521,29 @@ public partial class MainWindow : Window
         if (_closeWhenIdle) Close();
     }
 
+    private async Task AutoStopSoloAsync(CaptureRun run)
+    {
+        var remaining = TimeSpan.FromMilliseconds(Math.Max(0, Odx.Protocol.ToggleRound.PartyDurationMs - _runClock.Elapsed.TotalMilliseconds));
+        if (await Task.WhenAny(Task.Delay(remaining), run.Completion).ConfigureAwait(false) == run.Completion) return;
+        if (Dispatcher.HasShutdownStarted) return;
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (_run == run && _state is (RunState.Starting or RunState.Recording) && run.Phase == CapturePhase.Recording)
+                StopRecording();
+        });
+    }
+
+
     private void ShowRecordingStatus()
     {
-        if (_run is null || _state is not (RunState.Recording or RunState.Agent)) return;
-        var elapsed = DateTime.Now - _runStarted;
+        if (_run is null || _state is not (RunState.Recording or RunState.Agent) ||
+            _run.Phase != CapturePhase.Recording)
+        {
+            _clock.Stop();
+            return;
+        }
+        var elapsed = TimeSpan.FromMilliseconds(Math.Clamp(
+            (_runElapsedAtAnchor + _runClock.Elapsed).TotalMilliseconds, 0, Odx.Protocol.ToggleRound.PartyDurationMs));
         var status = _run.LastStatus;
         string dir = _run.SessionDir;
         SetStatus(t => t.RecordingStatus(elapsed, status, dir));
@@ -807,7 +830,11 @@ public partial class MainWindow : Window
         {
             _run = run;
             _roundResult = null;
-            _runStarted = DateTime.Now;
+            int countdownMs = _agent?.CurrentCountdownMs ?? 0;
+            _runElapsedAtAnchor = options.RoundStartUtcMs is double start && _agent?.Clock?.ReferenceOffsetMs is double offset
+                ? TimeSpan.FromMilliseconds(NtpResponder.NowUnixMs() + offset - start + countdownMs)
+                : TimeSpan.FromMilliseconds(countdownMs);
+            _runClock.Restart();
             _clock.Start();
             ShowRecordingStatus();
         });

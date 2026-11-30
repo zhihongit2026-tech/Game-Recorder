@@ -601,6 +601,38 @@ public sealed class OrchestratorTests : IAsyncLifetime
         Assert.All(report.Players, p => Assert.Contains(p.Issues, i => i.Message == "no game window"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3000)]
+    public async Task HostedPartyAutomaticallyEndsAtExactlyFourMinutes(int countdownMs)
+    {
+        var (host, _, code) = await HostRoom("auto-stop-host");
+        await WaitForAgents(1, code);
+        var finished = new TaskCompletionSource<RoundFiles>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _coordinator.RoundRecorded += files => finished.TrySetResult(files);
+        // Leave enough time for the countdown callback while avoiding a four-minute test delay.
+        double start = NtpResponder.NowUnixMs() - (ToggleRound.PartyDurationMs - 5000);
+        using var response = await _http.PostAsJsonAsync($"/rooms/{code}/events",
+            new { type = "round_start", utc_ms = start, countdown_ms = countdownMs, session_id = "party-four-minutes" });
+        response.EnsureSuccessStatusCode();
+        var files = await finished.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        string folder = Path.Combine(_root, "auto-stop-result");
+        Directory.CreateDirectory(folder);
+        files.WriteTo(folder);
+        var record = RoundRecord.Load(folder);
+        Assert.Equal(countdownMs, record.CountdownMs);
+        Assert.Equal(240_000d, record.EndUtcMs!.Value - record.StartUtcMs + record.CountdownMs);
+        Assert.Equal(240_000d - countdownMs, record.EndUtcMs.Value - record.StartUtcMs);
+        Assert.Equal("time_limit_4m", record.EndReason);
+        Assert.Null((await RoomStatus(code))["current_session"]);
+
+        // A delayed/repeated stop request is never interpreted as a new recording.
+        await host.ToggleRoundAsync(0, default, ToggleRound.AutoStopPrefix + record.SessionId);
+        await Task.Delay(200);
+        Assert.Null((await RoomStatus(code))["current_session"]);
+    }
+
+
     [Fact]
     public async Task TheHostsGameChoosesTheRoomsProfileForEveryMemberAndRound()
     {

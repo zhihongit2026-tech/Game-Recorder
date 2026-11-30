@@ -189,6 +189,11 @@ public sealed record CloseRoom : AgentMessage;
 /// delivered session; null lets the orchestrator name it <c>&lt;match&gt;-rNN</c>.</param>
 public sealed record ToggleRound(int CountdownMs, string? SessionId = null) : AgentMessage
 {
+    // Total round time includes the countdown preceding the recording grid.
+    public const int PartyDurationMs = 240_000;
+    public static int RecordingDurationMs(int countdownMs) => PartyDurationMs - Math.Clamp(countdownMs, 0, PartyDurationMs);
+    // Not a valid task id: even an older server cannot START a round on this request.
+    public const string AutoStopPrefix = "!auto-stop:";
     /// <summary>A session id is a folder name: letters, digits, <c>_ . -</c>, 64 characters at most, not starting with a dot or dash.</summary>
     public static bool IsValidSessionId(string id) => System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
 }
