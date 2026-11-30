@@ -1,0 +1,60 @@
+name: Build fixed Windows package
+on:
+  push:
+    branches: ['fix/party-timer-4min']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: capture/dotnet/global.json
+      - name: Install test dependencies
+        run: choco install ffmpeg -y --no-progress
+      - name: Build and test
+        working-directory: capture/dotnet
+        run: |
+          dotnet build OdxCapture.sln -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          dotnet test OdxCapture.sln -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+      - name: Preserve original distribution and replace compiled executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'odx-package'
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          $original = Join-Path $work 'original.zip'
+          Invoke-WebRequest -Uri 'https://github.com/trquoccuong/Game-Recorder/releases/download/capture-v0.5.1/odx-capture-0.5.1-win-x64.zip' -OutFile $original
+          Expand-Archive -LiteralPath $original -DestinationPath (Join-Path $work 'original')
+          $package = Get-ChildItem (Join-Path $work 'original') -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Odx Capture.exe') } | Select-Object -First 1
+          if (-not $package) { throw 'Original package layout missing' }
+          $bin = Join-Path $package.FullName 'bin'
+          $config = Join-Path $bin 'odx-capture.json'
+          $before = (Get-FileHash $config -Algorithm SHA256).Hash
+          foreach ($project in @('Odx.App','Odx.Cli','Odx.Orchestrator')) {
+            $out = Join-Path $work $project
+            $framework = @()
+            if ($project -eq 'Odx.Cli') { $framework = @('-f','net10.0-windows10.0.22621.0') }
+            dotnet publish "capture/dotnet/src/Apps/$project" -c Release -r win-x64 --self-contained @framework -p:PublishReadyToRun=true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:Version=0.5.2 -o $out
+            if ($LASTEXITCODE -ne 0) { throw "Publish failed: $project" }
+            $exe = switch ($project) { 'Odx.App' {'odx-app.exe'} 'Odx.Cli' {'odx.exe'} 'Odx.Orchestrator' {'odx-orchestrator.exe'} }
+            Copy-Item (Join-Path $out $exe) (Join-Path $bin $exe) -Force
+          }
+          if ((Get-FileHash $config -Algorithm SHA256).Hash -ne $before) { throw 'Original config changed' }
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'fixed-dist'
+          New-Item -ItemType Directory -Path $dist -Force | Out-Null
+          $zip = Join-Path $dist 'odx-capture-0.5.2-party-4min-win-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory($package.FullName, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+          (Get-FileHash $zip -Algorithm SHA256).Hash + '  ' + (Split-Path $zip -Leaf) | Set-Content (Join-Path $dist 'SHA256.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odx-capture-0.5.2-party-4min-win-x64
+          path: fixed-dist/
+          if-no-files-found: error
